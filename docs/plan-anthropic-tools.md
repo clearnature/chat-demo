@@ -416,3 +416,23 @@ Google CSE 正常）。当限额触发、搜索结果为空或质量下降时，
   - `render_frontend_artifact` 收到 Python 代码 → 自动改走 `python_sandbox`。
 - 工具描述同时加固：Python 工具禁止传 HTML/CSS/JS，画布工具禁止传 Python。
 - 验证：render 3D 立方体 prompt 正常产出前端沙箱卡片 + iframe，无 Python 卡片/语法错误。
+
+### 9.15 深度研究对齐 Google Deep Research（2026-12-08）
+
+按 Google Deep Research 五阶段改造 `retrieve_info`（本地/OpenCode 路径）：
+
+1. **规划**：先让模型生成研究计划（3-6 个子问题 + 2-5 个首轮查询），并把它注入综合提示。
+2. **迭代检索（BFS + DFS）**：首轮多查询并行检索 + 并行抓取正文；读完后让模型基于缺口/矛盾派生 1-4 个追问查询，再补一轮检索与阅读。
+3. **工具/推理平衡**：所有结论必须基于已抓取来源；综合输出结构化 JSON（answer/facts/sources）。
+4. **上下文与统计**：把来源/网页正文全部喂给综合模型；结果按 query 缓存 24h；块上记录
+   `plan / rounds / stats`，前端显示「计划 N 步 · M 轮检索 · 阅读 K 页」。
+5. **报告合成**：answer 要求 Markdown 分节（结论/论证/冲突与不确定/局限）、行内 `[n]` 引用、
+   权威信源优先、显式列出冲突；综合失败时用已读网页摘录做确定性兜底报告。
+
+性能与上限：单轮 ≤12 来源、默认 ≤6 页/轮、单页 3000 字符、抓取并发 6；规划/追问输出上限
+1200 tokens，综合 12000 tokens。
+
+验证：`retrieve_info` 研究诺贝尔奖 prompt → UI 显示「计划 5 步 · 2 轮检索 · 阅读 8 页」、
+「深度研究：12 个来源」，正文含分步结论。
+
+尚未对齐：可编辑计划（Human-in-the-Loop）、异步断点续跑/跨端通知、原生图表与音频、MCP 私有数据源。

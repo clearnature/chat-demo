@@ -12,8 +12,12 @@ import type {
 } from '../api/types.js'
 import type { ReplyBlock } from './types.js'
 import {
+  FOLLOWUP_SCHEMA,
   KNOWLEDGE_SCHEMA,
+  PLAN_SCHEMA,
+  parseFollowUps,
   parseKnowledge,
+  parsePlan,
   readResponsesText,
   type RetrieveKnowledge,
 } from './retrieveParse.js'
@@ -348,7 +352,7 @@ const retrieveCache = new Map<string, { at: number; value: RetrieveKnowledge }>(
 export const retrieveInfoTool: ClientToolDef = {
   name: 'retrieve_info',
   description:
-    'Deep research retrieval: returns a synthesized answer, key facts and cited sources. Uses DeepSeek server-side web search when an official key is configured, otherwise searches locally and reads the top pages. Slower/costlier than web_search; prefer web_search for simple or very recent lookups, and web_fetch for reading one specific page.',
+    'Deep research retrieval (agentic, Google-Deep-Research style): builds a research plan, runs multiple rounds of parallel search + page reading, derives follow-up queries from gaps/conflicts, then returns a structured Markdown report with numbered citations, key facts and sources. Uses DeepSeek server-side web search when an official key is configured; otherwise runs locally (SearXNG + reader). Slower/costlier than web_search: prefer web_search for simple/recent lookups and web_fetch for one specific page.',
   input_schema: {
     type: 'object',
     properties: {
@@ -404,10 +408,17 @@ let retrieveConfig: RetrieveConfig = {
   sessionId: '',
 }
 
-const toRetrieveBlock = (call: ToolCall, knowledge: RetrieveKnowledge): WebSearchToolResultBlock => ({
+const toRetrieveBlock = (
+  call: ToolCall,
+  knowledge: RetrieveKnowledge,
+  meta?: { plan?: string[]; rounds?: number; stats?: { queries: number; pages: number; sources: number } }
+): WebSearchToolResultBlock => ({
   type: 'web_search_tool_result',
   tool_use_id: call.id,
   kind: 'deep_search',
+  ...(meta
+    ? { ...(meta.plan ? { plan: meta.plan } : {}), ...(meta.rounds ? { rounds: meta.rounds } : {}), ...(meta.stats ? { stats: meta.stats } : {}) }
+    : {}),
   content: knowledge.sources.map((source) => ({
     type: 'web_search_result' as const,
     title: source.title,
@@ -484,7 +495,7 @@ const executeRetrieveOfficial = async (
 // ---------------- retrieve_info 的 OpenCode 客户端回退 ----------------
 
 /** 每个网页回传给综合模型的字符上限 */
-const LOCAL_RETRIEVE_PAGE_CHARS = 4000
+const LOCAL_RETRIEVE_PAGE_CHARS = 3000
 
 type GatherSource = { title: string; url: string; snippet: string }
 
@@ -520,7 +531,7 @@ const gatherPages = async (
   const targets = sources.slice(0, limit)
   const results: ({ url: string; title: string; text: string } | null)[] = new Array(targets.length).fill(null)
   let cursor = 0
-  const CONCURRENCY = 4
+  const CONCURRENCY = 6
   const worker = async (): Promise<void> => {
     while (cursor < targets.length) {
       const index = cursor
@@ -551,36 +562,13 @@ const gatherPages = async (
   return results.filter((item): item is { url: string; title: string; text: string } => item !== null)
 }
 
-/** 调 OpenCode Responses API 做结构化综合（不支持 json_schema 时退化为提示 JSON） */
-const synthesizeKnowledge = async (
-  query: string,
-  sources: GatherSource[],
-  pages: { url: string; title: string; text: string }[],
-  signal: AbortSignal
-): Promise<RetrieveKnowledge | null> => {
-  const parts: string[] = [
-    '你是深度研究助手。基于下面提供的搜索结果与网页正文，回答研究问题并只输出结构化知识。',
-    'sources 只能使用下面出现过的 URL，不得编造；请尽可能全面地覆盖来源，不设网页数量上限。',
-    `\n研究问题：${query}`,
-    '\n搜索结果：',
-    ...sources.map((source, index) => `${index + 1}. ${source.title} — ${source.url}\n   摘要：${source.snippet}`),
-  ]
-  if (pages.length > 0) {
-    parts.push('\n网页正文：')
-    for (const page of pages) {
-      parts.push(`\n【${page.title}】 ${page.url}\n${page.text}`)
-    }
-  }
-  parts.push('\n请输出 JSON：{"answer":"...","facts":["..."],"sources":[{"title":"...","url":"..."}]}')
-  const prompt = parts.join('\n')
-
-  const body = {
-    model: retrieveConfig.model,
-    input: [{ role: 'user', content: prompt }],
-    text: {
-      format: { type: 'json_schema', name: 'knowledge_extract', schema: KNOWLEDGE_SCHEMA },
-    },
-  }
+/** 通用：调 OpenCode Responses API 拿结构化 JSON 文本（支持 schema，失败退化提示 JSON） */
+const responsesJSON = async (
+  prompt: string,
+  schema: unknown,
+  signal: AbortSignal,
+  maxOutputTokens?: number
+): Promise<string | null> => {
   const timeout =
     typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(RETRIEVE_TIMEOUT) : signal
   const combined =
@@ -590,8 +578,7 @@ const synthesizeKnowledge = async (
     Authorization: `Bearer ${retrieveConfig.opencodeApiKey}`,
     'x-opencode-session': retrieveConfig.sessionId,
   }
-
-  const requestOnce = async (payload: unknown): Promise<RetrieveKnowledge | null> => {
+  const requestOnce = async (payload: unknown): Promise<string | null> => {
     const response = await fetch('/oc-api/responses', {
       method: 'POST',
       headers,
@@ -602,28 +589,156 @@ const synthesizeKnowledge = async (
       return null
     }
     const result: unknown = await response.json()
-    return parseKnowledge(readResponsesText(result))
+    const raw = readResponsesText(result)
+    return raw.trim() ? raw : null
   }
-
-  const structured = await requestOnce(body)
+  const structured = await requestOnce({
+    model: retrieveConfig.model,
+    input: [{ role: 'user', content: prompt }],
+    ...(maxOutputTokens ? { max_output_tokens: maxOutputTokens } : {}),
+    text: { format: { type: 'json_schema', name: 'research_struct', schema } },
+  })
   if (structured) {
     return structured
   }
-  // 部分模型不支持 json_schema：退化为“只输出 JSON”的提示
   return requestOnce({
     model: retrieveConfig.model,
     input: [{ role: 'user', content: `${prompt}\n\n只输出 JSON，不要任何解释或 Markdown 代码块。` }],
   })
 }
 
-/** 无官方 Key 时的客户端回退：SearXNG → web_fetch → OpenCode 结构化综合 */
+/** 阶段一：研究规划（子问题 + 首批检索词） */
+const planResearch = async (
+  query: string,
+  signal: AbortSignal
+): Promise<{ subquestions: string[]; queries: string[] }> => {
+  const prompt = [
+    '你是深度研究规划器。把下面的研究问题拆成 3-6 个正交子问题，再给出第一轮并行检索用的 2-5 个搜索词。',
+    '只输出 JSON：{"subquestions":["..."],"queries":["..."]}',
+    `\n研究问题：${query}`,
+  ].join('\n')
+  try {
+    const raw = await responsesJSON(prompt, PLAN_SCHEMA, signal, 1200)
+    const plan = raw ? parsePlan(raw) : null
+    if (plan) {
+      return plan
+    }
+  } catch {
+    // 规划失败不阻塞检索
+  }
+  return { subquestions: [], queries: [query] }
+}
+
+/** 阶段二：阅读后基于缺口派生下一轮查询（DFS） */
+const generateFollowUps = async (
+  query: string,
+  plan: string[],
+  pages: { url: string; title: string; text: string }[],
+  signal: AbortSignal
+): Promise<string[]> => {
+  const excerpts = pages
+    .slice(0, 8)
+    .map((page) => `【${page.title}】${page.url}\n${page.text.slice(0, 1200)}`)
+    .join('\n\n')
+  const prompt = [
+    '你是深度研究执行者。下面是研究问题、研究计划和已经读过的网页摘录。',
+    '请找出尚未覆盖的信息缺口、数据矛盾或需要交叉验证的点，给出下一轮补搜的 1-4 个具体查询；没有缺口则返回空数组。',
+    '只输出 JSON：{"queries":["..."]}',
+    `\n研究问题：${query}`,
+    plan.length > 0 ? `\n研究计划：\n${plan.map((item, i) => `${i + 1}. ${item}`).join('\n')}` : '',
+    `\n已读网页：\n${excerpts}`,
+  ].join('\n')
+  try {
+    const raw = await responsesJSON(prompt, FOLLOWUP_SCHEMA, signal, 1200)
+    return raw ? parseFollowUps(raw).slice(0, 4) : []
+  } catch {
+    return []
+  }
+}
+
+/** 多查询并行检索并去重 */
+const searchMany = async (queries: string[], signal: AbortSignal): Promise<GatherSource[]> => {
+  const unique = [...new Set(queries.map((item) => item.trim()).filter(Boolean))].slice(0, 4)
+  const lists = await Promise.all(
+    unique.map(async (item) => {
+      try {
+        return await gatherSources(item, signal)
+      } catch {
+        return [] as GatherSource[]
+      }
+    })
+  )
+  const seen = new Set<string>()
+  const merged: GatherSource[] = []
+  for (const list of lists) {
+    for (const source of list) {
+      if (!seen.has(source.url)) {
+        seen.add(source.url)
+        merged.push(source)
+      }
+    }
+  }
+  // 单轮最多保留 12 个来源，避免阅读阶段过慢
+  return merged.slice(0, 12)
+}
+
+/** 阶段五：综合成带引用、冲突说明与分节结构的研究报告 */
+const synthesizeKnowledge = async (
+  query: string,
+  sources: GatherSource[],
+  pages: { url: string; title: string; text: string }[],
+  plan: string[],
+  rounds: number,
+  queryCount: number,
+  signal: AbortSignal
+): Promise<RetrieveKnowledge | null> => {
+  const parts: string[] = [
+    '你是深度研究助手。基于下面的搜索结果与网页正文，输出结构化研究报告。',
+    '要求：answer 用 Markdown 分节（结论 / 分点论证 / 冲突与不确定 / 局限），行内引用用 [n] 对应 sources 顺序；',
+    '遇到信源冲突要显式列出并说明采信理由（优先官方、一手、权威来源），不得编造；sources 只能使用给定 URL。',
+    `\n研究问题：${query}`,
+    `\n研究计划（子问题）：\n${plan.length > 0 ? plan.map((item, i) => `${i + 1}. ${item}`).join('\n') : '（未生成）'}`,
+    `\n检索统计：${rounds} 轮、${queryCount} 个查询、${sources.length} 个来源、${pages.length} 个已读网页。`,
+    '\n搜索结果：',
+    ...sources.map((source, index) => `${index + 1}. ${source.title} — ${source.url}\n   摘要：${source.snippet}`),
+  ]
+  if (pages.length > 0) {
+    parts.push('\n网页正文：')
+    for (const page of pages) {
+      parts.push(`\n【${page.title}】 ${page.url}\n${page.text}`)
+    }
+  }
+  parts.push('\n请输出 JSON：{"answer":"...","facts":["..."],"sources":[{"title":"...","url":"..."}]}')
+  const raw = await responsesJSON(parts.join('\n'), KNOWLEDGE_SCHEMA, signal, 12000)
+  return raw ? parseKnowledge(raw) : null
+}
+
+/**
+ * 无官方 Key 时的客户端回退，按 Google Deep Research 的五阶段实现：
+ * 规划（子问题/查询）→ 第一轮并行检索+阅读 → 基于缺口派生追问（DFS）→ 第二轮补搜 →
+ * 带引用/冲突处理的结构化报告综合。
+ */
 const executeRetrieveLocal = async (
   call: ToolCall,
   query: string,
   signal: AbortSignal
 ): Promise<ToolOutcome> => {
   try {
-    const sources = await gatherSources(query, signal)
+    const startedAt = Date.now()
+    const baseSearch = searchMany([query], signal)
+    const plan = await planResearch(query, signal)
+    const firstQueries = plan.queries.length > 0 ? plan.queries : [query]
+    const planned = await searchMany(firstQueries, signal)
+    const base = await baseSearch
+    const sourceSeen = new Set<string>()
+    let sources: GatherSource[] = []
+    for (const source of [...base, ...planned]) {
+      if (!sourceSeen.has(source.url)) {
+        sourceSeen.add(source.url)
+        sources.push(source)
+      }
+    }
+    sources = sources.slice(0, 12)
     if (sources.length === 0) {
       return failedSearch(
         call.id,
@@ -631,26 +746,68 @@ const executeRetrieveLocal = async (
       )
     }
     const requested = Number(call.input.max_pages)
-    const pageLimit =
-      Number.isFinite(requested) && requested >= 1
-        ? Math.min(Math.floor(requested), sources.length)
-        : sources.length
-    const pages = await gatherPages(sources, pageLimit, signal)
-    const knowledge = await synthesizeKnowledge(query, sources, pages, signal)
-    if (!knowledge) {
-      return failedSearch(call.id, 'retrieve_info: synthesis failed (model unavailable or invalid JSON)')
+    const pageLimitFor = (total: number): number => {
+      const cap = 6
+      if (Number.isFinite(requested) && requested >= 1) {
+        return Math.min(Math.floor(requested), total)
+      }
+      return Math.min(cap, total)
     }
-    const finalKnowledge: RetrieveKnowledge =
-      knowledge.sources.length > 0
+    let pages = await gatherPages(sources, pageLimitFor(sources.length), signal)
+    let rounds = 1
+    let queryCount = firstQueries.length
+
+    // 深度优先：读完后找信息缺口/矛盾，再补一轮检索（整体时间预算内）
+    const withinBudget = Date.now() - startedAt < RETRIEVE_TIMEOUT * 0.6
+    if (pages.length > 0 && withinBudget) {
+      const followUps = await generateFollowUps(query, plan.subquestions, pages, signal)
+      if (followUps.length > 0) {
+        rounds = 2
+        queryCount += followUps.length
+        const extraSources = await searchMany(followUps, signal)
+        const knownUrls = new Set(sources.map((source) => source.url))
+        const fresh = extraSources.filter((source) => !knownUrls.has(source.url))
+        if (fresh.length > 0) {
+          sources = [...sources, ...fresh]
+          const extraPages = await gatherPages(fresh, pageLimitFor(fresh.length), signal)
+          const knownPages = new Set(pages.map((page) => page.url))
+          pages = [...pages, ...extraPages.filter((page) => !knownPages.has(page.url))]
+        }
+      }
+    }
+
+    const knowledge = await synthesizeKnowledge(
+      query,
+      sources,
+      pages,
+      plan.subquestions,
+      rounds,
+      queryCount,
+      signal
+    )
+    const fallbackKnowledge: RetrieveKnowledge = {
+      answer: [
+        '## 检索结果（自动整理）',
+        '综合模型暂时不可用，以下为已检索来源的要点摘录，可重试获得更完整的报告。',
+        ...pages.slice(0, 8).map((page, index) => `\n### ${index + 1}. ${page.title}\n${page.text.slice(0, 320)}`),
+      ].join('\n'),
+      facts: pages.slice(0, 8).map((page) => `${page.title}: ${page.text.slice(0, 140)}`),
+      sources: sources.map(({ title, url }) => ({ title, url })),
+    }
+    const finalKnowledge: RetrieveKnowledge = knowledge
+      ? knowledge.sources.length > 0
         ? knowledge
-        : {
-            ...knowledge,
-            sources: sources.map(({ title, url }) => ({ title, url })),
-          }
+        : { ...knowledge, sources: fallbackKnowledge.sources }
+      : fallbackKnowledge
     writeRetrieveCache(query, finalKnowledge)
+    const meta = {
+      plan: plan.subquestions,
+      rounds,
+      stats: { queries: queryCount, pages: pages.length, sources: sources.length },
+    }
     return {
-      block: toRetrieveBlock(call, finalKnowledge),
-      content: JSON.stringify({ ...finalKnowledge, cached: false, mode: 'local' }),
+      block: toRetrieveBlock(call, finalKnowledge, meta),
+      content: JSON.stringify({ ...finalKnowledge, ...meta, cached: false, mode: 'local' }),
       ok: true,
     }
   } catch (error) {

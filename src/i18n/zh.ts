@@ -95,6 +95,7 @@ export const zh = {
   retrieveNoResult: '深度研究未获取到来源',
   retrieveResult1: '深度研究：1 个来源',
   retrieveResults: '深度研究：{count} 个来源',
+  retrieveMeta: '计划 {steps} 步 · {rounds} 轮检索 · 阅读 {pages} 页',
   messageSearching: '搜索中...',
   imageSearching: '图像搜索中...',
   searchStopped: '搜索已停止',

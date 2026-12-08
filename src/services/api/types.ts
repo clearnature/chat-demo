@@ -91,6 +91,10 @@ export type WebSearchToolResultBlock = {
   /** 成功且无可见结果时为 []；失败时为只含一个错误项的数组 */
   content: (WebSearchResult | WebSearchToolResultError)[]
   kind: 'search' | 'deep_search' | 'image_search' | 'deep_image_search'
+  /** retrieve_info 深度研究的过程元数据（仅本地渲染用） */
+  plan?: string[]
+  rounds?: number
+  stats?: { queries: number; pages: number; sources: number }
 }
 
 export type WebFetchResult = {

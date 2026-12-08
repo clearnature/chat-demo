@@ -161,3 +161,76 @@ export const parseKnowledge = (raw: string): RetrieveKnowledge | null => {
   }
   return null
 }
+
+
+/** 研究计划：子问题 + 首批检索词 */
+export type ResearchPlan = { subquestions: string[]; queries: string[] }
+
+export const PLAN_SCHEMA = {
+  type: 'object',
+  properties: {
+    subquestions: {
+      type: 'array',
+      items: { type: 'string' },
+      description: '把研究问题拆成 3-6 个正交的子问题',
+    },
+    queries: {
+      type: 'array',
+      items: { type: 'string' },
+      description: '第一轮并行检索用的 2-5 个搜索词，覆盖各子问题',
+    },
+  },
+  required: ['subquestions', 'queries'],
+  additionalProperties: false,
+} as const
+
+export const parsePlan = (raw: string): ResearchPlan | null => {
+  const json = extractJSONObject(raw)
+  if (!json) {
+    return null
+  }
+  try {
+    const value: unknown = JSON.parse(json)
+    if (!isRecord(value)) {
+      return null
+    }
+    const subquestions = Array.isArray(value.subquestions)
+      ? value.subquestions.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+      : []
+    const queries = Array.isArray(value.queries)
+      ? value.queries.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+      : []
+    return queries.length > 0 ? { subquestions, queries } : null
+  } catch {
+    return null
+  }
+}
+
+export const FOLLOWUP_SCHEMA = {
+  type: 'object',
+  properties: {
+    queries: {
+      type: 'array',
+      items: { type: 'string' },
+      description: '基于已读网页发现的缺口/矛盾，下一轮要补搜的 1-4 个具体查询；没有缺口返回空数组',
+    },
+  },
+  required: ['queries'],
+  additionalProperties: false,
+} as const
+
+export const parseFollowUps = (raw: string): string[] => {
+  const json = extractJSONObject(raw)
+  if (!json) {
+    return []
+  }
+  try {
+    const value: unknown = JSON.parse(json)
+    if (!isRecord(value) || !Array.isArray(value.queries)) {
+      return []
+    }
+    return value.queries.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+  } catch {
+    return []
+  }
+}

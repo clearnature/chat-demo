@@ -99,6 +99,7 @@ export const en = {
   retrieveNoResult: 'Deep research found no sources',
   retrieveResult1: 'Deep research: 1 source',
   retrieveResults: 'Deep research: {count} sources',
+  retrieveMeta: '{steps} plan steps · {rounds} search rounds · {pages} pages read',
   messageSearching: 'Searching...',
   imageSearching: 'Searching by image...',
   searchStopped: 'Search stopped',

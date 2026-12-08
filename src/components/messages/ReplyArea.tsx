@@ -291,6 +291,15 @@ const SearchRow = ({
     body = (
       <>
         <span className={styles.summary}>{text}</span>
+        {isRetrieve && step.stats ? (
+          <span className={styles.retrieveMeta}>
+            {t('retrieveMeta', {
+              steps: step.plan?.length ?? 0,
+              rounds: step.rounds ?? 1,
+              pages: step.stats.pages,
+            })}
+          </span>
+        ) : null}
         <SiteThumbnails sources={step.results} />
       </>
     )

@@ -341,3 +341,10 @@
 .canvasHintButton:hover {
   background: rgba(155, 114, 203, 0.16);
 }
+
+.retrieveMeta {
+  font-size: 11px;
+  color: var(--dsw-alias-label-tertiary, #9ca3af);
+  margin-left: 6px;
+  white-space: nowrap;
+}
