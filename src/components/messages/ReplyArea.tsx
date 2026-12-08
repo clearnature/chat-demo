@@ -74,19 +74,20 @@ export const ReplyArea = memo(function ReplyArea({
   const [open, setOpen] = useState(false)
   const titleActive = streaming && !hasResponse
   useTicker(titleActive, 1000)
-  if (view.steps.length === 0 && !(message.thinking && streaming)) {
+  // 计划确认步骤由 AssistantMessage 在正文层渲染，不参与思考/工具时间线
+  const visibleSteps = view.steps.filter(
+    (step) => !(step.type === 'search' && step.planOnly === true)
+  )
+  if (visibleSteps.length === 0 && !(message.thinking && streaming)) {
     return null
   }
   // 未记录请求开关时，按是否有思考内容显示标题。
-  const thinking = message.thinking ?? view.steps.some((step) => step.type === 'thinking')
+  const thinking = message.thinking ?? visibleSteps.some((step) => step.type === 'thinking')
   const title = thinking ? getAreaTitle(view, streaming, Date.now(), hasResponse) : null
   const stopped = !streaming && !hasResponse
   // 兜底：模型只输出文字声称“已渲染”，但本轮没有画布产物 → 给出画布入口
   const hasSandbox = view.steps.some((step) => step.type === 'sandbox')
   const claimText = view.answer?.text ?? ''
-  const planOnlyStep = view.steps.find(
-    (step): step is SearchStep => step.type === 'search' && step.planOnly === true
-  )
   const missingCanvas =
     !streaming && !hasSandbox && /(已渲染|已生成页面|渲染出来|画布|Canvas)/.test(claimText)
   // 工具执行了但模型没有给文字总结（例如轮次预算耗尽）：给出可读提示，避免“只有思考没有输出”
@@ -102,24 +103,16 @@ export const ReplyArea = memo(function ReplyArea({
           {open ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 />}
         </div>
       ) : null}
-      {planOnlyStep ? (
-        <ResearchPlanConfirm
-          question={planOnlyStep.queries[0] ?? ''}
-          plans={planOnlyStep.plan ?? []}
-          queries={planOnlyStep.researchQueries ?? []}
-        />
-      ) : null}
       {open || !title ? (
         <div className={styles.steps}>
-          {view.steps.map((step, index) =>
-            step.type === 'search' && step.planOnly ? null : (
+          {visibleSteps.map((step, index) => (
               <StepItem
                 key={stepKey(step, index)}
                 step={step}
                 message={message}
                 sources={view.sources}
                 streaming={streaming}
-                isLast={index === view.steps.length - 1}
+                isLast={index === visibleSteps.length - 1}
               />
             )
           )}
@@ -160,7 +153,7 @@ const confirmResearch = (question: string, plans: string[], queries: string[]): 
 }
 
 /** 折叠区外的研究计划确认卡片：不展开思考过程也能看到 */
-const ResearchPlanConfirm = ({
+export const ResearchPlanConfirm = ({
   question,
   plans,
   queries,

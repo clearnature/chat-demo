@@ -15,7 +15,7 @@ import { SiteThumbnails } from '../search/SiteLogo.js'
 import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js'
 import { ReadAloudButton } from './ReadAloudButton.js'
 import { CopyButton } from './CopyButton.js'
-import { ReplyArea } from './ReplyArea.js'
+import { ReplyArea, ResearchPlanConfirm } from './ReplyArea.js'
 import { useReplyView } from './useReplyView.js'
 import {
   BranchSwitcher,
@@ -56,8 +56,18 @@ export const AssistantMessage = memo(function AssistantMessage({
   const copyText = responseText || notice?.text
   const waiting = streaming && view.steps.length === 0 && !view.answer && !message.thinking
   const summaryEntry = `${message.id}-summary`
+  const planStep = refused
+    ? undefined
+    : view.steps.find((step) => step.type === 'search' && step.planOnly === true)
   return (
     <div className={styles.message}>
+      {planStep && planStep.type === 'search' ? (
+        <ResearchPlanConfirm
+          question={planStep.queries[0] ?? ''}
+          plans={planStep.plan ?? []}
+          queries={planStep.researchQueries ?? []}
+        />
+      ) : null}
       {refused ? null : (
         <ReplyArea
           message={message}

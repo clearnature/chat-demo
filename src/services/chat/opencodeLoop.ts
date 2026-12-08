@@ -144,6 +144,7 @@ export const runOpenCodeReply = async (request: OpenCodeLoopRequest): Promise<As
   }
   let repaired = false
   const startedAt = Date.now()
+  const researchIntent = /(深度研究|deep\s*research|retrieve_info)/i.test(request.question.content)
 
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
     // 总结轮：轮次用尽或超过 30 分钟时，不再提供工具，要求模型输出分步最终答案
@@ -238,7 +239,11 @@ export const runOpenCodeReply = async (request: OpenCodeLoopRequest): Promise<As
         max_tokens: maxOutputTokens,
         system,
         messages,
-        tools: summaryRound ? [] : clientTools(settings.search),
+        tools: summaryRound
+          ? []
+          : researchIntent
+            ? clientTools(settings.search).filter((tool) => tool.name === 'retrieve_info')
+            : clientTools(settings.search),
         ...(!summaryRound && toolChoice ? { tool_choice: toolChoice } : {}),
       },
       signal
