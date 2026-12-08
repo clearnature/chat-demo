@@ -37,6 +37,7 @@ import { useArtifactCanvas } from '../artifact/canvasState.js'
 import { useChatStore, sendMessage } from '../../services/chat/store.js'
 import { setDraftText } from '../../services/chat/drafts.js'
 import { showToast } from '../base/toastState.js'
+import { approveResearchPlan } from '../../services/chat/tools.js'
 import styles from './ReplyArea.module.css'
 import './thinking.markdown.css'
 
@@ -241,9 +242,64 @@ const SearchRow = ({
   const failed = step.status === 'failed'
   const interrupted = failed && !streaming && message.status === 'stopped'
   const isRetrieve = step.sourceTool === 'retrieve_info'
+  const planOnly = isRetrieve && step.planOnly === true
+  const startResearch = (plans: string[], queries: string[]) => {
+    const question = step.queries[0] ?? ''
+    const activeId = useChatStore.getState().activeId
+    approveResearchPlan(question, plans)
+    const text = `请按以下研究计划执行 retrieve_info：调用工具时原样传入 plan 与 queries 参数，执行检索并给出分步报告。\n研究问题：${question}\nplan：${JSON.stringify(plans)}\nqueries：${JSON.stringify(queries)}`
+    setDraftText(activeId, text)
+    if (!sendMessage(activeId)) {
+      showToast({ key: 'planSendBusy', type: 'error' })
+    }
+  }
 
   let body: ReactNode
-  if (wip) {
+  if (planOnly) {
+    const plans = step.plan ?? []
+    const queries = step.researchQueries ?? []
+    body = (
+      <div className={styles.planConfirm}>
+        <div className={styles.planConfirmTitle}>{t('retrievePlanPending')}</div>
+        {plans.length > 0 ? (
+          <ol className={styles.planConfirmList}>
+            {plans.map((item, index) => (
+              <li key={index}>{item}</li>
+            ))}
+          </ol>
+        ) : null}
+        {queries.length > 0 ? (
+          <div className={styles.planConfirmQueries}>
+            {t('retrievePlanQueriesLabel')}：{queries.join(' / ')}
+          </div>
+        ) : null}
+        <div className={styles.planConfirmActions}>
+          <button
+            type="button"
+            className={styles.planButton}
+            onClick={(event) => {
+              event.stopPropagation()
+              setPlanDraft(plans.join('\n'))
+              setQueriesDraft(queries.join('\n'))
+              setPlanOpen(true)
+            }}
+          >
+            {t('retrievePlanEdit')}
+          </button>
+          <button
+            type="button"
+            className={styles.planStart}
+            onClick={(event) => {
+              event.stopPropagation()
+              startResearch(plans, queries)
+            }}
+          >
+            {t('retrievePlanStartResearch')}
+          </button>
+        </div>
+      </div>
+    )
+  } else if (wip) {
     body =
       step.queries.length > 0 ? (
         <>
@@ -371,6 +427,7 @@ const SearchRow = ({
                 const plans = planDraft.split('\n').map((line) => line.trim()).filter(Boolean)
                 const queries = queriesDraft.split('\n').map((line) => line.trim()).filter(Boolean)
                 const activeId = useChatStore.getState().activeId
+                approveResearchPlan(question, plans)
                 const text = `请重新执行 retrieve_info 深度研究，并在调用工具时原样传入下面的 plan 与 queries 参数。\n研究问题：${question}\nplan：${JSON.stringify(plans)}\nqueries：${JSON.stringify(queries)}`
                 setDraftText(activeId, text)
                 if (sendMessage(activeId)) {

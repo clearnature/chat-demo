@@ -117,6 +117,8 @@ export type ToolSearchFragment = {
   group_id?: number
   /** 深度研究计划（子问题） */
   plan?: string[]
+  /** 仅计划、等待确认 */
+  plan_only?: boolean
   /** 深度研究实际使用的检索词 */
   research_queries?: string[]
   /** 深度研究轮次 */

@@ -352,7 +352,7 @@ const retrieveCache = new Map<string, { at: number; value: RetrieveKnowledge }>(
 export const retrieveInfoTool: ClientToolDef = {
   name: 'retrieve_info',
   description:
-    'Deep research retrieval (agentic, Google-Deep-Research style): builds a research plan, runs multiple rounds of parallel search + page reading, derives follow-up queries from gaps/conflicts, then returns a structured Markdown report with numbered citations, key facts and sources. Uses DeepSeek server-side web search when an official key is configured; otherwise runs locally (SearXNG + reader). Slower/costlier than web_search: prefer web_search for simple/recent lookups and web_fetch for one specific page.',
+    'Deep research retrieval (agentic, Google-Deep-Research style, two-phase): the FIRST call without `plan` returns only a research plan and waits for user confirmation; after the user confirms, call again with the approved `plan` (and optional `queries`) to run multiple rounds of parallel search + page reading, derive follow-up queries from gaps/conflicts, and return a structured Markdown report with numbered citations, key facts and sources. Uses DeepSeek server-side web search when an official key is configured; otherwise runs locally (SearXNG + reader). Slower/costlier than web_search: prefer web_search for simple/recent lookups and web_fetch for one specific page.',
   input_schema: {
     type: 'object',
     properties: {
@@ -366,7 +366,7 @@ export const retrieveInfoTool: ClientToolDef = {
         type: 'array',
         items: { type: 'string' },
         description:
-          'Optional user-edited research sub-questions. When provided, skip planning and research these sub-questions.',
+          'User-approved research sub-questions (only pass after the user confirms in the UI; the UI issues an approval token). Without a valid approval the tool returns a plan for confirmation.',
       },
       queries: {
         type: 'array',
@@ -376,6 +376,72 @@ export const retrieveInfoTool: ClientToolDef = {
     },
     required: ['query'],
   },
+}
+
+/** 研究计划确认令牌：只有用户点击“开始研究”时前端才签发，模型无法自行伪造 */
+const RESEARCH_APPROVAL_KEY = 'chat-demo:research-approvals'
+const RESEARCH_APPROVAL_TTL = 60 * 60 * 1000
+
+type ResearchApproval = { query: string; hash: string; at: number }
+
+const planHash = (query: string, plan: string[]): string => {
+  const text = `${query}\u0000${plan.join('\u0001')}`
+  let hash = 2166136261
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(36)
+}
+
+const readApprovals = (): ResearchApproval[] => {
+  try {
+    const raw = localStorage.getItem(RESEARCH_APPROVAL_KEY)
+    const value: unknown = raw ? JSON.parse(raw) : []
+    return Array.isArray(value)
+      ? value.filter(
+          (item): item is ResearchApproval =>
+            item !== null &&
+            typeof item === 'object' &&
+            typeof (item as ResearchApproval).query === 'string' &&
+            typeof (item as ResearchApproval).hash === 'string' &&
+            typeof (item as ResearchApproval).at === 'number'
+        )
+      : []
+  } catch {
+    return []
+  }
+}
+
+const writeApprovals = (items: ResearchApproval[]): void => {
+  try {
+    localStorage.setItem(RESEARCH_APPROVAL_KEY, JSON.stringify(items.slice(-30)))
+  } catch {
+    // localStorage 不可用时忽略；本轮会再走一次计划确认
+  }
+}
+
+/** 用户确认计划后调用：登记计划指纹，允许下一次 retrieve_info 真正执行 */
+export const approveResearchPlan = (query: string, plan: string[]): void => {
+  const now = Date.now()
+  const fresh = readApprovals().filter((item) => now - item.at < RESEARCH_APPROVAL_TTL)
+  fresh.push({ query, hash: planHash(query, plan), at: now })
+  writeApprovals(fresh)
+}
+
+/** 工具执行前校验并消费令牌；没有令牌说明是模型自行填的 plan，仍需确认 */
+const consumeResearchApproval = (query: string, plan: string[]): boolean => {
+  const now = Date.now()
+  const items = readApprovals().filter((item) => now - item.at < RESEARCH_APPROVAL_TTL)
+  const hash = planHash(query, plan)
+  const index = items.findIndex((item) => item.query === query && item.hash === hash)
+  if (index === -1) {
+    writeApprovals(items)
+    return false
+  }
+  items.splice(index, 1)
+  writeApprovals(items)
+  return true
 }
 
 const readRetrieveCache = (query: string): RetrieveKnowledge | null => {
@@ -862,6 +928,40 @@ const executeRetrieve = async (call: ToolCall, signal: AbortSignal): Promise<Too
       block: toRetrieveBlock(call, cached),
       content: clip(JSON.stringify({ ...cached, cached: true })),
       ok: true,
+    }
+  }
+  const inputPlan = Array.isArray(call.input.plan)
+    ? call.input.plan.map((item) => text(item)).filter(Boolean).slice(0, 10)
+    : []
+  const approved = inputPlan.length > 0 && consumeResearchApproval(query, inputPlan)
+  // 阶段一：没有用户确认后的 plan（或令牌无效）→ 只生成研究计划并等待确认
+  if ((inputPlan.length === 0 || !approved) && retrieveConfig.opencodeApiKey) {
+    try {
+      const plan = await planResearch(query, signal)
+      const block = toRetrieveBlock(
+        call,
+        { answer: '', facts: [], sources: [] },
+        {
+          plan: plan.subquestions,
+          researchQueries: plan.queries,
+          rounds: 0,
+          stats: { queries: 0, pages: 0, sources: 0 },
+        }
+      )
+      block.planOnly = true
+      return {
+        block,
+        content: JSON.stringify({
+          plan: plan.subquestions,
+          queries: plan.queries,
+          awaitingConfirmation: true,
+          instruction:
+            '研究计划已生成，正在等待用户确认。本轮不要再次调用 retrieve_info，直接结束回复；用户确认后会带上 plan 参数再次调用。',
+        }),
+        ok: true,
+      }
+    } catch {
+      // 计划生成失败时退回直接执行
     }
   }
   if (retrieveConfig.officialApiKey) {

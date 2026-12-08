@@ -138,6 +138,10 @@ export const runOpenCodeReply = async (request: OpenCodeLoopRequest): Promise<As
   let toolChoice: { type: 'tool'; name: string } | undefined = forcedTool
     ? { type: 'tool', name: forcedTool }
     : undefined
+  // 深度研究意图：若模型没有主动调用 retrieve_info，强制先走两阶段计划
+  if (!toolChoice && settings.search && /(深度研究|deep\s*research|retrieve_info)/i.test(request.question.content)) {
+    toolChoice = { type: 'tool', name: 'retrieve_info' }
+  }
   let repaired = false
   const startedAt = Date.now()
 
@@ -295,6 +299,15 @@ export const runOpenCodeReply = async (request: OpenCodeLoopRequest): Promise<As
       if (signal.aborted) {
         return settleReply(reply, 'stopped', Date.now())
       }
+    }
+
+    // 两阶段深度研究：只拿到计划时结束本轮，等用户在界面上确认后开启下一轮
+    if (
+      outcomes.some(
+        (outcome) => outcome.block.type === 'web_search_tool_result' && outcome.block.planOnly
+      )
+    ) {
+      return settleReply(reply, 'done', Date.now())
     }
 
     // 组装下一轮请求：assistant(tool_use) + user(tool_result)

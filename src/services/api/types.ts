@@ -93,6 +93,8 @@ export type WebSearchToolResultBlock = {
   kind: 'search' | 'deep_search' | 'image_search' | 'deep_image_search'
   /** retrieve_info 深度研究的过程元数据（仅本地渲染用） */
   plan?: string[]
+  /** 仅返回研究计划、等待用户确认（不执行检索） */
+  planOnly?: boolean
   /** 本轮实际使用的检索词（用于计划编辑后重跑） */
   researchQueries?: string[]
   rounds?: number

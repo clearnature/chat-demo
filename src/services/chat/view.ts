@@ -48,6 +48,7 @@ export type SearchStep = {
   sourceTool?: 'retrieve_info'
   /** 深度研究过程元数据（计划 / 轮次 / 统计） */
   plan?: string[]
+  planOnly?: boolean
   researchQueries?: string[]
   rounds?: number
   stats?: { queries: number; pages: number; sources: number }
@@ -320,6 +321,9 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
           if (result.plan) {
             target.plan = result.plan
           }
+          if (result.planOnly) {
+            target.planOnly = true
+          }
           if (result.researchQueries) {
             target.researchQueries = result.researchQueries
           }
@@ -335,6 +339,7 @@ export const buildReplyView = (reply: AssistantMessage, streaming: boolean): Rep
           result?.type === 'web_search_tool_result'
             ? {
                 ...(result.plan ? { plan: result.plan } : {}),
+                ...(result.planOnly ? { planOnly: true } : {}),
                 ...(result.researchQueries ? { researchQueries: result.researchQueries } : {}),
                 ...(result.rounds ? { rounds: result.rounds } : {}),
                 ...(result.stats ? { stats: result.stats } : {}),

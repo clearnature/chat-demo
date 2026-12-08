@@ -130,6 +130,7 @@ const readFragment: Read<Fragment> = (value) => {
         results: list(searchResult)(item.results),
         ...('status' in item ? { status: searchStatus(item.status) } : {}),
         ...('plan' in item ? { plan: list(string)(item.plan) } : {}),
+        ...('plan_only' in item ? { plan_only: boolean(item.plan_only) } : {}),
         ...('research_queries' in item ? { research_queries: list(string)(item.research_queries) } : {}),
         ...('rounds' in item ? { rounds: number(item.rounds) } : {}),
         ...('stats' in item

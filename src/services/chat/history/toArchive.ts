@@ -52,6 +52,7 @@ const toolFragment = (tool: ServerToolUseBlock, result: ReplyBlock | undefined):
       result?.type === 'web_search_tool_result'
         ? {
             ...(result.plan ? { plan: result.plan } : {}),
+            ...(result.planOnly ? { plan_only: true } : {}),
             ...(result.researchQueries ? { research_queries: result.researchQueries } : {}),
             ...(result.rounds ? { rounds: result.rounds } : {}),
             ...(result.stats ? { stats: result.stats } : {}),
