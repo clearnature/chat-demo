@@ -93,6 +93,8 @@ export type WebSearchToolResultBlock = {
   kind: 'search' | 'deep_search' | 'image_search' | 'deep_image_search'
   /** retrieve_info 深度研究的过程元数据（仅本地渲染用） */
   plan?: string[]
+  /** 本轮实际使用的检索词（用于计划编辑后重跑） */
+  researchQueries?: string[]
   rounds?: number
   stats?: { queries: number; pages: number; sources: number }
 }
@@ -138,7 +140,7 @@ export type ToolUseBlock = { type: 'tool_use'; id: string; name: string; input: 
 /** 工具输入的 JSON Schema（只用到对象 + 简单属性） */
 export type ClientToolSchema = {
   type: 'object'
-  properties: Record<string, { type: string; description?: string }>
+  properties: Record<string, { type: string; description?: string; items?: { type: string } }>
   required?: string[]
 }
 

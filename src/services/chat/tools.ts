@@ -362,6 +362,17 @@ export const retrieveInfoTool: ClientToolDef = {
         description:
           'How many result pages to read (optional). Omit to let the tool decide based on the question; there is no fixed upper limit.',
       },
+      plan: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Optional user-edited research sub-questions. When provided, skip planning and research these sub-questions.',
+      },
+      queries: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional user-edited first-round search queries. When provided, use them instead of auto-planning queries.',
+      },
     },
     required: ['query'],
   },
@@ -411,13 +422,23 @@ let retrieveConfig: RetrieveConfig = {
 const toRetrieveBlock = (
   call: ToolCall,
   knowledge: RetrieveKnowledge,
-  meta?: { plan?: string[]; rounds?: number; stats?: { queries: number; pages: number; sources: number } }
+  meta?: {
+    plan?: string[]
+    researchQueries?: string[]
+    rounds?: number
+    stats?: { queries: number; pages: number; sources: number }
+  }
 ): WebSearchToolResultBlock => ({
   type: 'web_search_tool_result',
   tool_use_id: call.id,
   kind: 'deep_search',
   ...(meta
-    ? { ...(meta.plan ? { plan: meta.plan } : {}), ...(meta.rounds ? { rounds: meta.rounds } : {}), ...(meta.stats ? { stats: meta.stats } : {}) }
+    ? {
+        ...(meta.plan ? { plan: meta.plan } : {}),
+        ...(meta.researchQueries ? { researchQueries: meta.researchQueries } : {}),
+        ...(meta.rounds ? { rounds: meta.rounds } : {}),
+        ...(meta.stats ? { stats: meta.stats } : {}),
+      }
     : {}),
   content: knowledge.sources.map((source) => ({
     type: 'web_search_result' as const,
@@ -725,9 +746,18 @@ const executeRetrieveLocal = async (
 ): Promise<ToolOutcome> => {
   try {
     const startedAt = Date.now()
+    const inputPlan = Array.isArray(call.input.plan)
+      ? call.input.plan.map((item) => text(item)).filter(Boolean).slice(0, 10)
+      : []
+    const inputQueries = Array.isArray(call.input.queries)
+      ? call.input.queries.map((item) => text(item)).filter(Boolean).slice(0, 8)
+      : []
     const baseSearch = searchMany([query], signal)
-    const plan = await planResearch(query, signal)
-    const firstQueries = plan.queries.length > 0 ? plan.queries : [query]
+    const plan =
+      inputPlan.length > 0
+        ? { subquestions: inputPlan, queries: inputQueries }
+        : await planResearch(query, signal)
+    const firstQueries = plan.queries.length > 0 ? plan.queries : inputQueries.length > 0 ? inputQueries : [query]
     const planned = await searchMany(firstQueries, signal)
     const base = await baseSearch
     const sourceSeen = new Set<string>()
@@ -756,6 +786,7 @@ const executeRetrieveLocal = async (
     let pages = await gatherPages(sources, pageLimitFor(sources.length), signal)
     let rounds = 1
     let queryCount = firstQueries.length
+    let extraQueries: string[] = []
 
     // 深度优先：读完后找信息缺口/矛盾，再补一轮检索（整体时间预算内）
     const withinBudget = Date.now() - startedAt < RETRIEVE_TIMEOUT * 0.6
@@ -763,6 +794,7 @@ const executeRetrieveLocal = async (
       const followUps = await generateFollowUps(query, plan.subquestions, pages, signal)
       if (followUps.length > 0) {
         rounds = 2
+        extraQueries = followUps
         queryCount += followUps.length
         const extraSources = await searchMany(followUps, signal)
         const knownUrls = new Set(sources.map((source) => source.url))
@@ -802,6 +834,7 @@ const executeRetrieveLocal = async (
     writeRetrieveCache(query, finalKnowledge)
     const meta = {
       plan: plan.subquestions,
+      researchQueries: [...new Set([...firstQueries, ...(extraQueries ?? [])])],
       rounds,
       stats: { queries: queryCount, pages: pages.length, sources: sources.length },
     }

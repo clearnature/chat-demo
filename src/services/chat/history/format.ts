@@ -115,6 +115,14 @@ export type ToolSearchFragment = {
   stage_id?: number
   /** 部分产物携带的分组标识，原样保留 */
   group_id?: number
+  /** 深度研究计划（子问题） */
+  plan?: string[]
+  /** 深度研究实际使用的检索词 */
+  research_queries?: string[]
+  /** 深度研究轮次 */
+  rounds?: number
+  /** 深度研究统计 */
+  stats?: { queries: number; pages: number; sources: number }
 }
 
 export type SearchStatus = 'WIP' | 'FINISHED' | 'FAILED'

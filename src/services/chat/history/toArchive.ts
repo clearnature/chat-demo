@@ -48,9 +48,19 @@ const toolFragment = (tool: ServerToolUseBlock, result: ReplyBlock | undefined):
   const { input } = tool
   if (input.action === 'search') {
     const items = result?.type === 'web_search_tool_result' ? result.content : []
+    const researchMeta =
+      result?.type === 'web_search_tool_result'
+        ? {
+            ...(result.plan ? { plan: result.plan } : {}),
+            ...(result.researchQueries ? { research_queries: result.researchQueries } : {}),
+            ...(result.rounds ? { rounds: result.rounds } : {}),
+            ...(result.stats ? { stats: result.stats } : {}),
+          }
+        : {}
     return [
       {
         type: 'TOOL_SEARCH',
+        ...researchMeta,
         queries: input.queries,
         status:
           result?.type !== 'web_search_tool_result'

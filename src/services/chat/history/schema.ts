@@ -129,6 +129,21 @@ const readFragment: Read<Fragment> = (value) => {
         queries: list(string)(item.queries),
         results: list(searchResult)(item.results),
         ...('status' in item ? { status: searchStatus(item.status) } : {}),
+        ...('plan' in item ? { plan: list(string)(item.plan) } : {}),
+        ...('research_queries' in item ? { research_queries: list(string)(item.research_queries) } : {}),
+        ...('rounds' in item ? { rounds: number(item.rounds) } : {}),
+        ...('stats' in item
+          ? {
+              stats: (() => {
+                const stats = record(item.stats)
+                return {
+                  queries: number(stats.queries),
+                  pages: number(stats.pages),
+                  sources: number(stats.sources),
+                }
+              })(),
+            }
+          : {}),
         ...toolMetadata(item),
       }
     case 'TOOL_OPEN':

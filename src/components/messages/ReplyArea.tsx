@@ -34,6 +34,9 @@ import { SiteThumbnails } from '../search/SiteLogo.js'
 import { SandboxCard } from './SandboxCard.js'
 import { toggleSearchPanel, useSearchPanel } from '../search/searchPanelState.js'
 import { useArtifactCanvas } from '../artifact/canvasState.js'
+import { useChatStore, sendMessage } from '../../services/chat/store.js'
+import { setDraftText } from '../../services/chat/drafts.js'
+import { showToast } from '../base/toastState.js'
 import styles from './ReplyArea.module.css'
 import './thinking.markdown.css'
 
@@ -227,6 +230,9 @@ const SearchRow = ({
 }) => {
   const t = useTranslate()
   const entry = useSearchPanel((state) => state.entry)
+  const [planOpen, setPlanOpen] = useState(false)
+  const [planDraft, setPlanDraft] = useState('')
+  const [queriesDraft, setQueriesDraft] = useState('')
   const wip = step.status === 'wip'
   const tick = useTicker(wip && step.queries.length > 1, 2000)
   const count = step.results.length
@@ -300,25 +306,87 @@ const SearchRow = ({
             })}
           </span>
         ) : null}
+        {isRetrieve && step.plan && step.plan.length > 0 ? (
+          <button
+            type="button"
+            className={styles.planButton}
+            onClick={(event) => {
+              event.stopPropagation()
+              setPlanDraft(step.plan?.join('\n') ?? '')
+              setQueriesDraft((step.researchQueries ?? []).join('\n'))
+              setPlanOpen((value) => !value)
+            }}
+          >
+            {t('retrievePlan')}
+          </button>
+        ) : null}
         <SiteThumbnails sources={step.results} />
       </>
     )
   }
   return (
-    <div
-      className={clsx(
-        styles.row,
-        !isLast && styles.withLine,
-        clickable && styles.clickable,
-        entry === panelEntry && styles.active
-      )}
-      onClick={clickable ? () => toggleSearchPanel(panelEntry, step.results) : undefined}
-    >
-      <span className={styles.rowIcon}>
-        {failed ? <IconSearchWarningOutline16 /> : <IconSearchOutline16 />}
-      </span>
-      {body}
-    </div>
+    <>
+      <div
+        className={clsx(
+          styles.row,
+          !isLast && styles.withLine,
+          clickable && styles.clickable,
+          entry === panelEntry && styles.active
+        )}
+        onClick={clickable ? () => toggleSearchPanel(panelEntry, step.results) : undefined}
+      >
+        <span className={styles.rowIcon}>
+          {failed ? <IconSearchWarningOutline16 /> : <IconSearchOutline16 />}
+        </span>
+        {body}
+      </div>
+      {isRetrieve && planOpen ? (
+        <div className={styles.planEditor} onClick={(event) => event.stopPropagation()}>
+          <div className={styles.planTitle}>{t('retrievePlanTitle')}</div>
+          <label className={styles.planLabel}>
+            {t('retrievePlanQuestions')}
+            <textarea
+              className={styles.planTextarea}
+              value={planDraft}
+              onChange={(event) => setPlanDraft(event.target.value)}
+            />
+          </label>
+          <label className={styles.planLabel}>
+            {t('retrievePlanQueries')}
+            <textarea
+              className={styles.planTextarea}
+              value={queriesDraft}
+              onChange={(event) => setQueriesDraft(event.target.value)}
+            />
+          </label>
+          <div className={styles.planActions}>
+            <button type="button" className={styles.planCancel} onClick={() => setPlanOpen(false)}>
+              {t('cancel')}
+            </button>
+            <button
+              type="button"
+              className={styles.planStart}
+              onClick={() => {
+                const question = step.queries[0] ?? ''
+                const plans = planDraft.split('\n').map((line) => line.trim()).filter(Boolean)
+                const queries = queriesDraft.split('\n').map((line) => line.trim()).filter(Boolean)
+                const activeId = useChatStore.getState().activeId
+                const text = `请重新执行 retrieve_info 深度研究，并在调用工具时原样传入下面的 plan 与 queries 参数。\n研究问题：${question}\nplan：${JSON.stringify(plans)}\nqueries：${JSON.stringify(queries)}`
+                setDraftText(activeId, text)
+                if (sendMessage(activeId)) {
+                  setPlanOpen(false)
+                } else {
+                  // 当前回复仍在生成：计划已写入输入框，结束后可再次点击发送
+                  showToast({ key: 'planSendBusy', type: 'error' })
+                }
+              }}
+            >
+              {t('retrievePlanStart')}
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </>
   )
 }
 

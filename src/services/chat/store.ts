@@ -1036,10 +1036,17 @@ const streamReply = async (sessionId: string, initial: AssistantMessage, request
   set((state) => ({ streaming: { ...state.streaming, [sessionId]: controller } }))
   let reply = initial
   let frame = 0
+  let lastPersistAt = 0
   const flush = () => {
     cancelAnimationFrame(frame)
     frame = 0
     updateReply(sessionId, reply)
+    // 流式期间节流落盘：长回复（如深度研究）中途刷新也不丢已完成的工具块
+    const now = Date.now()
+    if (now - lastPersistAt > 1500) {
+      lastPersistAt = now
+      persist(sessionId)
+    }
   }
   streamFlushes.set(sessionId, flush)
 
