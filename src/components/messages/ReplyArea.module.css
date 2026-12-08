@@ -463,3 +463,23 @@
   gap: 8px;
   margin-top: 2px;
 }
+
+.planCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 10px;
+  padding: 12px 14px;
+  border: 1px solid rgba(155, 114, 203, 0.35);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-overlay, #faf8ff);
+}
+
+.planCard .planConfirmTitle {
+  font-size: 13px;
+}
+
+.planCard .planStart,
+.planCard .planButton {
+  cursor: pointer;
+}

@@ -84,6 +84,9 @@ export const ReplyArea = memo(function ReplyArea({
   // 兜底：模型只输出文字声称“已渲染”，但本轮没有画布产物 → 给出画布入口
   const hasSandbox = view.steps.some((step) => step.type === 'sandbox')
   const claimText = view.answer?.text ?? ''
+  const planOnlyStep = view.steps.find(
+    (step): step is SearchStep => step.type === 'search' && step.planOnly === true
+  )
   const missingCanvas =
     !streaming && !hasSandbox && /(已渲染|已生成页面|渲染出来|画布|Canvas)/.test(claimText)
   // 工具执行了但模型没有给文字总结（例如轮次预算耗尽）：给出可读提示，避免“只有思考没有输出”
@@ -99,18 +102,27 @@ export const ReplyArea = memo(function ReplyArea({
           {open ? <IconChevronDownOutline14 /> : <IconChevronRightOutline14 />}
         </div>
       ) : null}
+      {planOnlyStep ? (
+        <ResearchPlanConfirm
+          question={planOnlyStep.queries[0] ?? ''}
+          plans={planOnlyStep.plan ?? []}
+          queries={planOnlyStep.researchQueries ?? []}
+        />
+      ) : null}
       {open || !title ? (
         <div className={styles.steps}>
-          {view.steps.map((step, index) => (
-            <StepItem
-              key={stepKey(step, index)}
-              step={step}
-              message={message}
-              sources={view.sources}
-              streaming={streaming}
-              isLast={index === view.steps.length - 1}
-            />
-          ))}
+          {view.steps.map((step, index) =>
+            step.type === 'search' && step.planOnly ? null : (
+              <StepItem
+                key={stepKey(step, index)}
+                step={step}
+                message={message}
+                sources={view.sources}
+                streaming={streaming}
+                isLast={index === view.steps.length - 1}
+              />
+            )
+          )}
         </div>
       ) : null}
       {sandboxWithoutAnswer ? (
@@ -133,6 +145,107 @@ export const ReplyArea = memo(function ReplyArea({
     </div>
   )
 })
+
+/** 用户确认计划后：签发令牌、把计划与检索词发给模型执行 */
+const confirmResearch = (question: string, plans: string[], queries: string[]): boolean => {
+  const activeId = useChatStore.getState().activeId
+  approveResearchPlan(question, plans)
+  const text = `请按以下研究计划执行 retrieve_info：调用工具时原样传入 plan 与 queries 参数，执行检索并给出分步报告。\n研究问题：${question}\nplan：${JSON.stringify(plans)}\nqueries：${JSON.stringify(queries)}`
+  setDraftText(activeId, text)
+  if (sendMessage(activeId)) {
+    return true
+  }
+  showToast({ key: 'planSendBusy', type: 'error' })
+  return false
+}
+
+/** 折叠区外的研究计划确认卡片：不展开思考过程也能看到 */
+const ResearchPlanConfirm = ({
+  question,
+  plans,
+  queries,
+}: {
+  question: string
+  plans: string[]
+  queries: string[]
+}) => {
+  const t = useTranslate()
+  const [editing, setEditing] = useState(false)
+  const [planDraft, setPlanDraft] = useState(() => plans.join('\n'))
+  const [queriesDraft, setQueriesDraft] = useState(() => queries.join('\n'))
+
+  if (editing) {
+    return (
+      <div className={styles.planEditor}>
+        <div className={styles.planTitle}>{t('retrievePlanTitle')}</div>
+        <label className={styles.planLabel}>
+          {t('retrievePlanQuestions')}
+          <textarea
+            className={styles.planTextarea}
+            value={planDraft}
+            onChange={(event) => setPlanDraft(event.target.value)}
+          />
+        </label>
+        <label className={styles.planLabel}>
+          {t('retrievePlanQueries')}
+          <textarea
+            className={styles.planTextarea}
+            value={queriesDraft}
+            onChange={(event) => setQueriesDraft(event.target.value)}
+          />
+        </label>
+        <div className={styles.planActions}>
+          <button type="button" className={styles.planCancel} onClick={() => setEditing(false)}>
+            {t('cancel')}
+          </button>
+          <button
+            type="button"
+            className={styles.planStart}
+            onClick={() => {
+              const nextPlans = planDraft.split('\n').map((line) => line.trim()).filter(Boolean)
+              const nextQueries = queriesDraft.split('\n').map((line) => line.trim()).filter(Boolean)
+              if (confirmResearch(question, nextPlans, nextQueries)) {
+                setEditing(false)
+              }
+            }}
+          >
+            {t('retrievePlanStart')}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className={styles.planCard}>
+      <div className={styles.planConfirmTitle}>{t('retrievePlanPending')}</div>
+      {plans.length > 0 ? (
+        <ol className={styles.planConfirmList}>
+          {plans.map((item, index) => (
+            <li key={index}>{item}</li>
+          ))}
+        </ol>
+      ) : null}
+      {queries.length > 0 ? (
+        <div className={styles.planConfirmQueries}>
+          {t('retrievePlanQueriesLabel')}：{queries.join(' / ')}
+        </div>
+      ) : null}
+      <div className={styles.planConfirmActions}>
+        <button type="button" className={styles.planButton} onClick={() => setEditing(true)}>
+          {t('retrievePlanEdit')}
+        </button>
+        <button
+          type="button"
+          className={styles.planStart}
+          onClick={() => confirmResearch(question, plans, queries)}
+        >
+          {t('retrievePlanStartResearch')}
+        </button>
+      </div>
+    </div>
+  )
+}
 
 const stepKey = (step: Step, index: number) =>
   step.type === 'thinking' || step.type === 'text' || step.type === 'search' || step.type === 'sandbox'
