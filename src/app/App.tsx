@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, type CSSProperties } from 'react'
 import { useTranslate } from '../i18n/index.js'
 import { useSettings } from '../services/settings.js'
 import { useIsMobile, useMobileViewport, usePreventPageScroll } from './viewport.js'
@@ -53,6 +53,14 @@ export const App = () => {
   const activeId = useChatStore((state) => state.activeId)
 
   usePreventPageScroll(isMobile)
+  // 正文列宽随侧栏状态自适应：收起时更宽，展开时保持易读宽度
+  const frameStyle = isMobile
+    ? undefined
+    : ({
+        '--message-list-max-width': siderCollapsed
+          ? 'clamp(640px, calc(100vw - 200px), 980px)'
+          : 'clamp(640px, calc(100vw - 380px), 840px)',
+      } as CSSProperties)
 
   useEffect(() => {
     document.documentElement.lang = locale
@@ -77,7 +85,7 @@ export const App = () => {
 
   return (
     <>
-      <div ref={frameRef} className={styles.frame}>
+      <div ref={frameRef} className={styles.frame} style={frameStyle}>
         {isMobile ? <MobileSider /> : siderCollapsed ? null : <Sider />}
         <main className={styles.main}>
           {saveError ? (
